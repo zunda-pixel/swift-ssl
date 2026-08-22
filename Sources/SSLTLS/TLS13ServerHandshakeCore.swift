@@ -1886,6 +1886,10 @@ public struct TLS13ServerHandshakeCore:
       throw .invalidState
     }
     do {
+      let parsedFirstClientHello = try TLS13HandshakeCodec.parseClientHello(
+        firstClientHello.span,
+        encoding: handshakeEncoding
+      )
       var helloRetryRequest: OwnedBytes
       if echAccepted {
         let zeroConfirmation = ContiguousArray<UInt8>(
@@ -1895,6 +1899,7 @@ public struct TLS13ServerHandshakeCore:
         helloRetryRequest = try TLS13HandshakeCodec.makeHelloRetryRequest(
           cookie: cookie,
           cipherSuite: cipherSuite,
+          legacySessionIDEcho: parsedFirstClientHello.legacySessionID.span,
           echAcceptanceConfirmation: zeroConfirmation.span,
           encoding: handshakeEncoding
         )
@@ -1908,6 +1913,7 @@ public struct TLS13ServerHandshakeCore:
         helloRetryRequest = try TLS13HandshakeCodec.makeHelloRetryRequest(
           cookie: cookie,
           cipherSuite: cipherSuite,
+          legacySessionIDEcho: parsedFirstClientHello.legacySessionID.span,
           echAcceptanceConfirmation: confirmation.span,
           encoding: handshakeEncoding
         )
@@ -1915,6 +1921,7 @@ public struct TLS13ServerHandshakeCore:
         helloRetryRequest = try TLS13HandshakeCodec.makeHelloRetryRequest(
           cookie: cookie,
           cipherSuite: cipherSuite,
+          legacySessionIDEcho: parsedFirstClientHello.legacySessionID.span,
           encoding: handshakeEncoding
         )
       }
@@ -2112,6 +2119,7 @@ public struct TLS13ServerHandshakeCore:
     do {
       draftServerHello = try TLS13HandshakeCodec.makeServerHello(
         random: random.span,
+        legacySessionIDEcho: clientHello.legacySessionID.span,
         namedGroup: keyExchange.namedGroup,
         keyShare: keyExchangeResult.serverShare.span,
         cipherSuite: cipherSuite,
@@ -2145,6 +2153,7 @@ public struct TLS13ServerHandshakeCore:
       do {
         serverHello = try TLS13HandshakeCodec.makeServerHello(
           random: confirmedRandom.span,
+          legacySessionIDEcho: clientHello.legacySessionID.span,
           namedGroup: keyExchange.namedGroup,
           keyShare: keyExchangeResult.serverShare.span,
           cipherSuite: cipherSuite,

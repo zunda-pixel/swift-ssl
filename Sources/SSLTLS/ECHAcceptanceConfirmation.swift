@@ -81,6 +81,7 @@ internal enum ECHAcceptanceConfirmation {
       zeroRetry = try TLS13HandshakeCodec.makeHelloRetryRequest(
         cookie: parsedRetry.cookie.span,
         cipherSuite: cipherSuite,
+        legacySessionIDEcho: parsedRetry.legacySessionIDEcho.span,
         echAcceptanceConfirmation: zeroConfirmation.span,
         encoding: handshakeEncoding
       )

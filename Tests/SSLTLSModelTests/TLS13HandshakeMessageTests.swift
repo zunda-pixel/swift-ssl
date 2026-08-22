@@ -54,9 +54,11 @@ final class TLS13HandshakeMessageTests: XCTestCase {
 
   func testClientHelloRoundTrip() throws {
     let random = ContiguousArray<UInt8>(repeating: 0x11, count: 32)
+    let legacySessionID = ContiguousArray<UInt8>(repeating: 0x12, count: 32)
     let keyShare = ContiguousArray<UInt8>(repeating: 0x22, count: 32)
     let message = try TLS13HandshakeCodec.makeClientHello(
       random: random.span,
+      legacySessionID: legacySessionID.span,
       keyShare: keyShare.span
     )
     let parsed = try TLS13HandshakeCodec.parseClientHello(message.span)
@@ -71,6 +73,7 @@ final class TLS13HandshakeMessageTests: XCTestCase {
       [.ecdsaP256SHA256, .rsaPSSRSAESHA256, .ed25519]
     )
     XCTAssertEqual(copy(parsed.random.span), Array(random))
+    XCTAssertEqual(copy(parsed.legacySessionID.span), Array(legacySessionID))
     XCTAssertEqual(parsed.keyShares.count, 1)
     XCTAssertEqual(parsed.keyShares[0].groupID, TLS13NamedGroup.x25519.rawValue)
     let parsedKeyExchange = parsed.keyShares[0].keyExchange
@@ -98,6 +101,35 @@ final class TLS13HandshakeMessageTests: XCTestCase {
       parsed.offeredCipherSuites,
       [0x0A0A, TLSCipherSuite.aes128GCM_SHA256.rawValue]
     )
+  }
+
+  func testClientHelloAcceptsMultipleAndUnknownSupportedVersions() throws {
+    let message = try TLS13HandshakeCodec.makeClientHello(
+      random: ContiguousArray(repeating: 0x11, count: 32).span,
+      keyShare: ContiguousArray(repeating: 0x22, count: 32).span
+    )
+    var encoded = ContiguousArray(copy(message.span))
+    let valueRange = try extensionValueRange(
+      type: 0x002B,
+      in: encoded,
+      clientHello: true
+    )
+    XCTAssertEqual(Array(encoded[valueRange]), [0x02, 0x03, 0x04])
+
+    encoded[valueRange.lowerBound] = 0x06
+    encoded.insert(
+      contentsOf: [0x7A, 0x7A, 0x03, 0x03],
+      at: valueRange.lowerBound + 1
+    )
+    writeUInt16(7, to: &encoded, at: valueRange.lowerBound - 2)
+    writeUInt16(
+      readUInt16(encoded, at: 45) + 4,
+      to: &encoded,
+      at: 45
+    )
+    writeUInt24(encoded.count - 4, to: &encoded, at: 1)
+
+    _ = try TLS13HandshakeCodec.parseClientHello(encoded.span)
   }
 
   func testRawPublicKeyCertificateTypeExtensionsRoundTrip() throws {
@@ -221,9 +253,11 @@ final class TLS13HandshakeMessageTests: XCTestCase {
 
   func testServerHelloRoundTrip() throws {
     let random = ContiguousArray<UInt8>(repeating: 0x33, count: 32)
+    let legacySessionID = ContiguousArray<UInt8>(repeating: 0x34, count: 32)
     let keyShare = ContiguousArray<UInt8>(repeating: 0x44, count: 32)
     let message = try TLS13HandshakeCodec.makeServerHello(
       random: random.span,
+      legacySessionIDEcho: legacySessionID.span,
       keyShare: keyShare.span
     )
     let parsed = try TLS13HandshakeCodec.parseServerHello(message.span)
@@ -231,7 +265,57 @@ final class TLS13HandshakeMessageTests: XCTestCase {
     XCTAssertEqual(parsed.cipherSuite, .aes128GCM_SHA256)
     XCTAssertEqual(parsed.namedGroup, .x25519)
     XCTAssertEqual(copy(parsed.random.span), Array(random))
+    XCTAssertEqual(copy(parsed.legacySessionIDEcho.span), Array(legacySessionID))
     XCTAssertEqual(copy(parsed.keyShare.span), Array(keyShare))
+  }
+
+  func testHelloRetryRequestRoundTripsLegacySessionIDEcho() throws {
+    let legacySessionID = ContiguousArray<UInt8>(repeating: 0x35, count: 32)
+    let cookie = ContiguousArray<UInt8>([0x01, 0x02, 0x03])
+    let message = try TLS13HandshakeCodec.makeHelloRetryRequest(
+      cookie: cookie.span,
+      cipherSuite: .aes128GCM_SHA256,
+      legacySessionIDEcho: legacySessionID.span
+    )
+
+    let parsed = try TLS13HandshakeCodec.parseHelloRetryRequest(message.span)
+
+    XCTAssertEqual(copy(parsed.legacySessionIDEcho.span), Array(legacySessionID))
+    XCTAssertEqual(copy(parsed.cookie.span), Array(cookie))
+  }
+
+  func testHelloMessagesRejectOversizedLegacySessionIDs() throws {
+    let oversized = ContiguousArray<UInt8>(repeating: 0x36, count: 33)
+    let random = ContiguousArray<UInt8>(repeating: 0x37, count: 32)
+    let keyShare = ContiguousArray<UInt8>(repeating: 0x38, count: 32)
+
+    XCTAssertThrowsError(
+      try TLS13HandshakeCodec.makeClientHello(
+        random: random.span,
+        legacySessionID: oversized.span,
+        keyShare: keyShare.span
+      )
+    ) { error in
+      XCTAssertEqual(error as? TLS13HandshakeError, .malformedMessage)
+    }
+    XCTAssertThrowsError(
+      try TLS13HandshakeCodec.makeServerHello(
+        random: random.span,
+        legacySessionIDEcho: oversized.span,
+        keyShare: keyShare.span
+      )
+    ) { error in
+      XCTAssertEqual(error as? TLS13HandshakeError, .malformedMessage)
+    }
+    XCTAssertThrowsError(
+      try TLS13HandshakeCodec.makeHelloRetryRequest(
+        cookie: ContiguousArray<UInt8>([0x01]).span,
+        cipherSuite: .aes128GCM_SHA256,
+        legacySessionIDEcho: oversized.span
+      )
+    ) { error in
+      XCTAssertEqual(error as? TLS13HandshakeError, .malformedMessage)
+    }
   }
 
   func testALPNAndQUICTransportParametersRoundTrip() throws {
@@ -2174,6 +2258,25 @@ final class TLS13HandshakeMessageTests: XCTestCase {
     at offset: Int
   ) -> UInt16 {
     (UInt16(bytes[offset]) << 8) | UInt16(bytes[offset + 1])
+  }
+
+  private func writeUInt16(
+    _ value: UInt16,
+    to bytes: inout ContiguousArray<UInt8>,
+    at offset: Int
+  ) {
+    bytes[offset] = UInt8(truncatingIfNeeded: value >> 8)
+    bytes[offset + 1] = UInt8(truncatingIfNeeded: value)
+  }
+
+  private func writeUInt24(
+    _ value: Int,
+    to bytes: inout ContiguousArray<UInt8>,
+    at offset: Int
+  ) {
+    bytes[offset] = UInt8(truncatingIfNeeded: value >> 16)
+    bytes[offset + 1] = UInt8(truncatingIfNeeded: value >> 8)
+    bytes[offset + 2] = UInt8(truncatingIfNeeded: value)
   }
 
   private struct FixedEntropy: EntropySource {

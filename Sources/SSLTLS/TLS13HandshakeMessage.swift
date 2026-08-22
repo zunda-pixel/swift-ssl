@@ -4,6 +4,7 @@ import SSLX509
 
 public struct TLS13ClientHello: Sendable, Hashable {
   public let random: OwnedBytes
+  public let legacySessionID: OwnedBytes
   public let serverName: OwnedBytes?
   public let offeredNamedGroups: ContiguousArray<UInt16>
   public let keyShares: ContiguousArray<TLS13ClientKeyShare>
@@ -32,6 +33,7 @@ public struct TLS13ClientHello: Sendable, Hashable {
 
 public struct TLS13ServerHello: Sendable, Hashable {
   public let random: OwnedBytes
+  public let legacySessionIDEcho: OwnedBytes
   public let namedGroup: TLS13NamedGroup
   public let keyShare: OwnedBytes
   public let cipherSuite: TLSCipherSuite
@@ -41,6 +43,7 @@ public struct TLS13ServerHello: Sendable, Hashable {
 
 public struct TLS13HelloRetryRequest: Sendable, Hashable {
   public let cipherSuite: TLSCipherSuite
+  public let legacySessionIDEcho: OwnedBytes
   public let cookie: OwnedBytes
   public let echAcceptanceConfirmation: OwnedBytes?
 }
@@ -102,6 +105,7 @@ public enum TLS13HandshakeCodec {
 
   public static func makeClientHello(
     random: Span<UInt8>,
+    legacySessionID: Span<UInt8> = Span<UInt8>(),
     namedGroup: TLS13NamedGroup = .x25519,
     keyShare: Span<UInt8>,
     cipherSuites: ContiguousArray<TLSCipherSuite> = [.aes128GCM_SHA256],
@@ -125,6 +129,9 @@ public enum TLS13HandshakeCodec {
     preSharedKey: TLS13PreSharedKeyExtension? = nil,
     encoding: TLS13HandshakeEncoding = .tls13
   ) throws(TLS13HandshakeError) -> OwnedBytes {
+    guard legacySessionID.count <= 32 else {
+      throw .malformedMessage
+    }
     guard random.count == 32,
       keyShare.count == namedGroup.clientShareByteCount
     else {
@@ -151,7 +158,8 @@ public enum TLS13HandshakeCodec {
     do {
       try body.appendUInt16BigEndian(encoding.legacyVersion)
       try body.append(random)
-      try body.append(0)
+      try body.append(UInt8(legacySessionID.count))
+      try body.append(legacySessionID)
       if encoding.includesLegacyCookie {
         try body.append(0)
       }
@@ -271,7 +279,13 @@ public enum TLS13HandshakeCodec {
         throw TLS13HandshakeError.malformedMessage
       }
       let random = OwnedBytes(copying: try cursor.readSpan(count: 32))
-      guard try cursor.readByte() == 0 else { throw TLS13HandshakeError.malformedMessage }
+      let legacySessionIDByteCount = Int(try cursor.readByte())
+      guard legacySessionIDByteCount <= 32 else {
+        throw TLS13HandshakeError.malformedMessage
+      }
+      let legacySessionID = OwnedBytes(
+        copying: try cursor.readSpan(count: legacySessionIDByteCount)
+      )
       if encoding.includesLegacyCookie {
         guard try cursor.readByte() == 0 else {
           throw TLS13HandshakeError.malformedMessage
@@ -307,6 +321,7 @@ public enum TLS13HandshakeCodec {
       let parsed = try parseClientExtensions(extensions, encoding: encoding)
       return TLS13ClientHello(
         random: random,
+        legacySessionID: legacySessionID,
         serverName: parsed.serverName,
         offeredNamedGroups: parsed.offeredNamedGroups,
         keyShares: parsed.keyShares,
@@ -337,6 +352,7 @@ public enum TLS13HandshakeCodec {
 
   public static func makeServerHello(
     random: Span<UInt8>,
+    legacySessionIDEcho: Span<UInt8> = Span<UInt8>(),
     namedGroup: TLS13NamedGroup = .x25519,
     keyShare: Span<UInt8>,
     cipherSuite: TLSCipherSuite = .aes128GCM_SHA256,
@@ -344,6 +360,9 @@ public enum TLS13HandshakeCodec {
     connectionID: Span<UInt8>? = nil,
     encoding: TLS13HandshakeEncoding = .tls13
   ) throws(TLS13HandshakeError) -> OwnedBytes {
+    guard legacySessionIDEcho.count <= 32 else {
+      throw .malformedMessage
+    }
     guard random.count == 32,
       keyShare.count == namedGroup.serverShareByteCount
     else {
@@ -359,7 +378,8 @@ public enum TLS13HandshakeCodec {
     do {
       try body.appendUInt16BigEndian(encoding.legacyVersion)
       try body.append(random)
-      try body.append(0)
+      try body.append(UInt8(legacySessionIDEcho.count))
+      try body.append(legacySessionIDEcho)
       try body.appendUInt16BigEndian(cipherSuite.rawValue)
       try body.append(0)
       var extensions = try Self.makeBuilder(
@@ -399,7 +419,13 @@ public enum TLS13HandshakeCodec {
         throw TLS13HandshakeError.malformedMessage
       }
       let random = OwnedBytes(copying: try cursor.readSpan(count: 32))
-      guard try cursor.readByte() == 0 else { throw TLS13HandshakeError.malformedMessage }
+      let legacySessionIDEchoByteCount = Int(try cursor.readByte())
+      guard legacySessionIDEchoByteCount <= 32 else {
+        throw TLS13HandshakeError.malformedMessage
+      }
+      let legacySessionIDEcho = OwnedBytes(
+        copying: try cursor.readSpan(count: legacySessionIDEchoByteCount)
+      )
       guard let cipherSuite = TLSCipherSuite(rawValue: try cursor.readUInt16BigEndian()),
         try cursor.readByte() == 0
       else {
@@ -411,6 +437,7 @@ public enum TLS13HandshakeCodec {
       let parsed = try parseServerExtensions(extensions, encoding: encoding)
       return TLS13ServerHello(
         random: random,
+        legacySessionIDEcho: legacySessionIDEcho,
         namedGroup: parsed.namedGroup,
         keyShare: parsed.keyShare,
         cipherSuite: cipherSuite,
@@ -427,11 +454,15 @@ public enum TLS13HandshakeCodec {
   public static func makeHelloRetryRequest(
     cookie: Span<UInt8>,
     cipherSuite: TLSCipherSuite,
+    legacySessionIDEcho: Span<UInt8> = Span<UInt8>(),
     echAcceptanceConfirmation: Span<UInt8>? = nil,
     encoding: TLS13HandshakeEncoding = .tls13
   ) throws(TLS13HandshakeError) -> OwnedBytes {
     guard TLSCipherSuite(rawValue: cipherSuite.rawValue) != nil else {
       throw .unsupportedCipherSuite(cipherSuite.rawValue)
+    }
+    guard legacySessionIDEcho.count <= 32 else {
+      throw .malformedMessage
     }
     guard echAcceptanceConfirmation == nil
       || echAcceptanceConfirmation?.count == ECHAcceptanceConfirmation.byteCount
@@ -445,7 +476,8 @@ public enum TLS13HandshakeCodec {
     do {
       try body.appendUInt16BigEndian(encoding.legacyVersion)
       try body.append(helloRetryRequestRandom.span)
-      try body.append(0)
+      try body.append(UInt8(legacySessionIDEcho.count))
+      try body.append(legacySessionIDEcho)
       try body.appendUInt16BigEndian(cipherSuite.rawValue)
       try body.append(0)
       var extensions = try Self.makeBuilder(
@@ -484,9 +516,18 @@ public enum TLS13HandshakeCodec {
         ConstantTime.equal(
           try cursor.readSpan(count: 32),
           helloRetryRequestRandom.span
-        ),
-        try cursor.readByte() == 0,
-        let cipherSuite = TLSCipherSuite(
+        )
+      else {
+        throw TLS13HandshakeError.malformedMessage
+      }
+      let legacySessionIDEchoByteCount = Int(try cursor.readByte())
+      guard legacySessionIDEchoByteCount <= 32 else {
+        throw TLS13HandshakeError.malformedMessage
+      }
+      let legacySessionIDEcho = OwnedBytes(
+        copying: try cursor.readSpan(count: legacySessionIDEchoByteCount)
+      )
+      guard let cipherSuite = TLSCipherSuite(
           rawValue: try cursor.readUInt16BigEndian()
         ),
         try cursor.readByte() == 0
@@ -538,6 +579,7 @@ public enum TLS13HandshakeCodec {
       }
       return TLS13HelloRetryRequest(
         cipherSuite: cipherSuite,
+        legacySessionIDEcho: legacySessionIDEcho,
         cookie: cookie,
         echAcceptanceConfirmation: echConfirmation
       )
@@ -2157,13 +2199,19 @@ public enum TLS13HandshakeCodec {
         case 0x000A:
           supportedGroups = try parseSupportedGroups(value)
         case 0x002B:
-          guard value.count == 3, value[0] == 2,
-            value[1] == UInt8(truncatingIfNeeded: encoding.negotiatedVersion >> 8),
-            value[2] == UInt8(truncatingIfNeeded: encoding.negotiatedVersion)
+          var versions = ByteCursor(value)
+          let versionsByteCount = Int(try versions.readByte())
+          guard versionsByteCount == versions.remainingCount,
+            versionsByteCount >= 2,
+            versionsByteCount.isMultiple(of: 2)
           else {
             throw TLS13HandshakeError.malformedMessage
           }
-          sawSupportedVersions = true
+          while !versions.isAtEnd {
+            if try versions.readUInt16BigEndian() == encoding.negotiatedVersion {
+              sawSupportedVersions = true
+            }
+          }
         case 0x0033:
           keyShares = try parseClientKeyShares(value)
         case 0x0039:

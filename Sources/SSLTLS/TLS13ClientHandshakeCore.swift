@@ -1219,6 +1219,15 @@ public struct TLS13ClientHandshakeCore:
     guard let firstClientHello = retryClientHello else {
       throw .invalidState
     }
+    let parsedFirstClientHello = try engineTry {
+      try TLS13HandshakeCodec.parseClientHello(
+        firstClientHello.span,
+        encoding: handshakeEncoding
+      )
+    }
+    guard retry.legacySessionIDEcho == parsedFirstClientHello.legacySessionID else {
+      throw .malformedInput
+    }
 
     let retryBase: OwnedBytes
     let echAccepted: Bool
@@ -1541,6 +1550,20 @@ public struct TLS13ClientHandshakeCore:
         message,
         encoding: handshakeEncoding
       )
+    }
+    guard let sentClientHello = retryClientHello else {
+      throw .invalidState
+    }
+    let parsedSentClientHello = try engineTry {
+      try TLS13HandshakeCodec.parseClientHello(
+        sentClientHello.span,
+        encoding: handshakeEncoding
+      )
+    }
+    guard serverHello.legacySessionIDEcho
+      == parsedSentClientHello.legacySessionID
+    else {
+      throw .malformedInput
     }
     if let expectedPeerConnectionID {
       guard serverHello.connectionID == expectedPeerConnectionID else {

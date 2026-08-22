@@ -976,6 +976,95 @@ final class TLS13HandshakeCoreTests: XCTestCase {
     XCTAssertEqual(selected, .aes128GCM_SHA256)
   }
 
+  func testServerEchoesClientLegacySessionID() throws {
+    let instant = try VerificationInstant(
+      secondsSinceUnixEpoch: 1_720_000_000,
+      nanoseconds: 0
+    )
+    var server = try TLS13ServerHandshakeCore(
+      random: ContiguousArray(repeating: UInt8(0x02), count: 32).span,
+      ephemeralKey: X25519PrivateKey(
+        bytes: ContiguousArray(repeating: UInt8(0x22), count: 32).span
+      ),
+      certificateDER: deterministicCertificate().span,
+      signingKey: TLS13SigningKey(
+        ed25519: try Ed25519PrivateKey(seed: deterministicSeed().span)
+      ),
+      verificationInstant: instant
+    )
+    let legacySessionID = ContiguousArray(repeating: UInt8(0x42), count: 32)
+    let clientHello = try TLS13HandshakeCodec.makeClientHello(
+      random: ContiguousArray(repeating: UInt8(0x01), count: 32).span,
+      legacySessionID: legacySessionID.span,
+      keyShare: try X25519PrivateKey(
+        bytes: ContiguousArray(repeating: UInt8(0x11), count: 32).span
+      ).publicKey().span
+    )
+
+    let output = try server.receiveHandshakeMessage(clientHello.span, at: .initial)
+    let flight = try splitServerOutput(output)
+    let serverHello = try TLS13HandshakeCodec.parseServerHello(
+      flight.serverHello.span
+    )
+
+    XCTAssertEqual(
+      serverHello.legacySessionIDEcho,
+      OwnedBytes(copying: legacySessionID.span)
+    )
+
+    var retryServer = try TLS13ServerHandshakeCore(
+      random: ContiguousArray(repeating: UInt8(0x03), count: 32).span,
+      ephemeralKey: X25519PrivateKey(
+        bytes: ContiguousArray(repeating: UInt8(0x23), count: 32).span
+      ),
+      certificateDER: deterministicCertificate().span,
+      signingKey: TLS13SigningKey(
+        ed25519: try Ed25519PrivateKey(seed: deterministicSeed().span)
+      ),
+      verificationInstant: instant
+    )
+    _ = try retryServer.prepareHelloRetryRequest(for: clientHello.span)
+    let retryOutput = try retryServer.completeHelloRetryRequest(
+      cookie: ContiguousArray<UInt8>([0x01, 0x02]).span
+    )
+    let retry = try TLS13HandshakeCodec.parseHelloRetryRequest(
+      retryOutput.bytes.span
+    )
+    XCTAssertEqual(
+      retry.legacySessionIDEcho,
+      OwnedBytes(copying: legacySessionID.span)
+    )
+  }
+
+  func testClientRejectsMismatchedLegacySessionIDEcho() throws {
+    var pair = try makeCorePair()
+    let clientOutput = try pair.client.start()
+    let serverOutput = try pair.server.receiveHandshakeMessage(
+      clientOutput.bytes.span,
+      at: .initial
+    )
+    let flight = try splitServerOutput(serverOutput)
+    let parsed = try TLS13HandshakeCodec.parseServerHello(
+      flight.serverHello.span
+    )
+    let mismatched = try TLS13HandshakeCodec.makeServerHello(
+      random: parsed.random.span,
+      legacySessionIDEcho: ContiguousArray<UInt8>([0x01]).span,
+      namedGroup: parsed.namedGroup,
+      keyShare: parsed.keyShare.span,
+      cipherSuite: parsed.cipherSuite,
+      selectedPreSharedKey: parsed.selectedPreSharedKey,
+      connectionID: parsed.connectionID?.span
+    )
+
+    do {
+      _ = try pair.client.receiveHandshakeMessage(mismatched.span, at: .initial)
+      XCTFail("client accepted a mismatched legacy session ID echo")
+    } catch let error {
+      XCTAssertEqual(error, .malformedInput)
+    }
+  }
+
   func testECHAcceptedPSKResumptionUsesInnerBinderAndCompletes() throws {
     var pair = try makeECHResumptionCorePair()
 

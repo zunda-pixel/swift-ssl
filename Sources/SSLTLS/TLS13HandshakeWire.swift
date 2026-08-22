@@ -63,11 +63,11 @@ enum TLS13HandshakeWire {
         else {
           throw TLS13HandshakeEngineError.malformedInput
         }
-        guard try cursor.readByte() == 0x03,
-          try cursor.readByte() == 0x03
-        else {
-          throw TLS13HandshakeEngineError.malformedInput
-        }
+        // RFC 8446 Section 5.1 deprecates legacy_record_version and requires
+        // receivers to ignore it. In particular, an initial ClientHello may
+        // use 0x0301 for compatibility while negotiating TLS 1.3 through the
+        // supported_versions extension.
+        _ = try cursor.readUInt16BigEndian()
         let length = Int(try cursor.readUInt16BigEndian())
         guard length <= TLS13RecordProtector.maximumCiphertextByteCount,
           length <= cursor.remainingCount

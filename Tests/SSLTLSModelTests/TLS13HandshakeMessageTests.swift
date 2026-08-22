@@ -796,6 +796,42 @@ final class TLS13HandshakeMessageTests: XCTestCase {
     XCTAssertTrue(server.isEstablished)
   }
 
+  func testStreamServerIgnoresInitialClientHelloLegacyRecordVersion() throws {
+    let verificationInstant = try VerificationInstant(
+      secondsSinceUnixEpoch: 1_720_000_000,
+      nanoseconds: 0
+    )
+    var client = try TLS13ClientHandshake(
+      random: ContiguousArray(repeating: 0x01, count: 32).span,
+      ephemeralKey: X25519PrivateKey(
+        bytes: ContiguousArray(repeating: 0x11, count: 32).span
+      ),
+      certificateValidator: try makeCertificateValidator(
+        certificateDER: deterministicCertificate()
+      ),
+      verificationInstant: verificationInstant
+    )
+    var server = try TLS13ServerHandshake(
+      random: ContiguousArray(repeating: 0x02, count: 32).span,
+      ephemeralKey: X25519PrivateKey(
+        bytes: ContiguousArray(repeating: 0x22, count: 32).span
+      ),
+      certificateDER: deterministicCertificate().span,
+      signingKey: TLS13SigningKey(
+        ed25519: try Ed25519PrivateKey(seed: deterministicSeed().span)
+      ),
+      verificationInstant: verificationInstant
+    )
+
+    let clientHello = try client.start()
+    var compatibilityClientHello = ContiguousArray(copy(clientHello.bytes.span))
+    compatibilityClientHello[1] = 0x03
+    compatibilityClientHello[2] = 0x01
+
+    let serverFlight = try server.receive(compatibilityClientHello.span)
+    XCTAssertFalse(serverFlight.bytes.isEmpty)
+  }
+
   func testStreamRecordStepIgnoresValidCompatibilityChangeCipherSpecOnly() throws {
     let verificationInstant = try VerificationInstant(
       secondsSinceUnixEpoch: 1_720_000_000,

@@ -32,6 +32,12 @@ public struct DTLSEngineConfiguration: Sendable {
     /// Cipher suites offered (client) / accepted (server), in preference order.
     public var supportedCipherSuites: [DTLSCipherSuite]
 
+    /// Peer signature schemes advertised in ClientHello and checked before crypto.
+    public var supportedPeerSignatureSchemes: [SignatureScheme] = [.ecdsa_secp256r1_sha256]
+
+    /// Scheme-bound verifier. Legacy verifiers remain restricted to ECDSA P-256/SHA-256.
+    public var verifyPeerSignatureWithScheme: (@Sendable (_ certificateListDER: [[UInt8]], _ signature: [UInt8], _ data: [UInt8], _ scheme: SignatureScheme) throws(DTLSEngineError) -> Bool)?
+
     /// Required SRTP profiles in local preference order, or `nil` for ordinary DTLS.
     /// The engine currently supports empty MKI only.
     public var srtpProtectionProfiles: [SRTPProtectionProfile]?

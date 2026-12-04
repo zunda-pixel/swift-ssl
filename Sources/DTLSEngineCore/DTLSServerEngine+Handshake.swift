@@ -438,10 +438,16 @@ extension DTLSServerEngine {
             let cv: DTLSWireCore.CertificateVerify
             do { cv = try DTLSWireCore.CertificateVerify.decode(from: body) }
             catch { throw .from(wire: error) }
-            guard let verify = configuration.verifyPeerSignature else {
+            guard cv.signatureScheme == .ecdsa_secp256r1_sha256 else {
+                throw .verificationFailed(reason: "Client signature scheme was not requested")
+            }
+            if let verify = configuration.verifyPeerSignatureWithScheme {
+                valid = try verify([certDER], cv.signature, transcript, cv.signatureScheme)
+            } else if let verify = configuration.verifyPeerSignature {
+                valid = try verify([certDER], cv.signature, transcript)
+            } else {
                 throw .invalidConfiguration(reason: "no verifyPeerSignature seam")
             }
-            valid = try verify([certDER], cv.signature, transcript)
         }
         // The core records the CertificateVerify into the transcript only on success
         // and fails closed on `valid == false`.

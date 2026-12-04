@@ -200,6 +200,7 @@ extension DTLSClientEngine {
             random: random,
             cookie: cookie,
             cipherSuites: configuration.supportedCipherSuites,
+            signatureAlgorithms: configuration.supportedPeerSignatureSchemes,
             useSRTP: try DTLSSRTPNegotiation.clientOffer(configuration.srtpProtectionProfiles)
         )
         let body: [UInt8]
@@ -215,6 +216,17 @@ extension DTLSClientEngine {
     private mutating func verifyServerKeyExchange(
         _ ske: ServerKeyExchange
     ) throws(DTLSEngineError) {
+        guard let selectedSuite = fsm.negotiatedCipherSuite,
+              configuration.supportedCipherSuites.contains(selectedSuite),
+              configuration.supportedPeerSignatureSchemes.contains(ske.signatureScheme) else {
+            throw .verificationFailed(reason: "Server selected an unoffered cipher or signature scheme")
+        }
+        let schemeMatchesSuite = selectedSuite.usesECDSA
+            ? ske.signatureScheme == .ecdsa_secp256r1_sha256
+            : ske.signatureScheme == .rsa_pkcs1_sha256
+        guard schemeMatchesSuite else {
+            throw .verificationFailed(reason: "Server signature scheme does not match the selected cipher suite")
+        }
         // Verify the server signature against its certificate (X.509, injected).
         // The signed data is `client_random || server_random || ec_params`.
         let valid: Bool
@@ -231,10 +243,14 @@ extension DTLSClientEngine {
             var signed = clientRandom
             signed.append(contentsOf: serverRandom)
             signed.append(contentsOf: params)
-            guard let verify = configuration.verifyPeerSignature else {
-                throw .invalidConfiguration(reason: "no verifyPeerSignature seam")
+            if let verify = configuration.verifyPeerSignatureWithScheme {
+                valid = try verify([certDER], ske.signature, signed, ske.signatureScheme)
+            } else if ske.signatureScheme == .ecdsa_secp256r1_sha256,
+                      let verify = configuration.verifyPeerSignature {
+                valid = try verify([certDER], ske.signature, signed)
+            } else {
+                throw .invalidConfiguration(reason: "no verifier for selected peer signature scheme")
             }
-            valid = try verify([certDER], ske.signature, signed)
         } else {
             // No certificate seen — preserve the legacy behaviour, which only
             // verified the SKE signature when a certificate was present.

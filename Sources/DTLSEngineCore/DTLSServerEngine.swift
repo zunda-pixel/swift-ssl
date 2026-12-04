@@ -82,7 +82,7 @@ public struct DTLSServerEngine: Sendable {
               let transcriptContext = configuration.transcriptContext,
               configuration.ecdheGenerate != nil, configuration.ecdheAgree != nil,
               configuration.sign != nil, configuration.signingScheme != nil,
-              configuration.verifyPeerSignature != nil, configuration.randomBytes != nil,
+              (configuration.verifyPeerSignature != nil || configuration.verifyPeerSignatureWithScheme != nil), configuration.randomBytes != nil,
               configuration.makeCookie != nil, configuration.verifyCookie != nil,
               configuration.recordProtectorFactory != nil else {
             throw .invalidConfiguration(reason: "DTLS server requires identity + crypto seams (PRF/transcript/ecdhe/sign/verify/random/cookie/record protection)")

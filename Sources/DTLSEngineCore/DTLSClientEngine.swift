@@ -102,7 +102,7 @@ public struct DTLSClientEngine: Sendable {
               let transcriptContext = configuration.transcriptContext,
               configuration.ecdheGenerate != nil, configuration.ecdheAgree != nil,
               configuration.sign != nil, configuration.signingScheme != nil,
-              configuration.verifyPeerSignature != nil, configuration.randomBytes != nil,
+              (configuration.verifyPeerSignature != nil || configuration.verifyPeerSignatureWithScheme != nil), configuration.randomBytes != nil,
               configuration.recordProtectorFactory != nil else {
             throw .invalidConfiguration(reason: "DTLS client requires crypto seams (PRF/transcript/ecdhe/sign/verify/random/record protection)")
         }
@@ -181,6 +181,7 @@ public struct DTLSClientEngine: Sendable {
         let clientHello = DTLSClientHello(
             random: random,
             cipherSuites: configuration.supportedCipherSuites,
+            signatureAlgorithms: configuration.supportedPeerSignatureSchemes,
             useSRTP: try DTLSSRTPNegotiation.clientOffer(configuration.srtpProtectionProfiles)
         )
         let body: [UInt8]
